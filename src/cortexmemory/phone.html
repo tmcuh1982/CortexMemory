@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corrections · CortexMemory</title>
+<style nonce="__NONCE__">
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f3;color:#19352f;font:16px/1.5 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:clamp(16px,5vw,36px)}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding-bottom:18px;border-bottom:1px solid #ccd8d1}
+b{letter-spacing:-.03em}small,footer{font-size:.84rem;color:#48645c}
+h1{font-size:clamp(1.7rem,6vw,2.1rem);letter-spacing:-.045em;margin:28px 0 6px}
+h2{font-size:.8rem;text-transform:uppercase;letter-spacing:.1em;margin:0 0 10px}
+article{background:white;border:1px solid #d5dfd9;padding:20px;border-radius:16px;margin:12px 0}
+article+article{background:#e2f5e9;border-color:#94c8ab}
+article div{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+details{font-size:.92rem;margin:16px 0}
+summary{cursor:pointer;font-weight:600}
+code{display:block;overflow-wrap:anywhere;user-select:all;padding:10px;background:white;border-radius:8px}
+button{font:inherit;font-weight:600;background:#125949;color:white;border:1px solid #125949;border-radius:12px;min-height:46px;padding:10px 14px;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible{outline:3px solid #c67520;outline-offset:3px}
+.row button{flex:1}
+#reject{background:white;color:#863c31;border-color:#cd9f96}
+#close{background:transparent;color:inherit;border:0;font-size:.88rem;text-decoration:underline}
+#timer{font-variant-numeric:tabular-nums;white-space:nowrap}
+#status{margin:8px 0 20px}
+#next{width:100%}
+footer{margin-top:24px;border-top:1px solid #ccd8d1;padding-top:10px}
+</style>
+<main>
+<header><b>CortexMemory</b><small>Téléphone simulé</small></header>
+<h1>Corrections Obsidian</h1>
+<p role="status" id="status">Connexion locale…</p>
+<details hidden id="guide">
+<summary>Ouvrir le coffre de démonstration</summary>
+<p>Dans Obsidian, choisissez « Ouvrir un dossier comme coffre ». Sur Mac, utilisez ⌘⇧G et collez ce chemin temporaire.</p>
+<code id="folder"></code>
+<p>Ouvrez Index, puis un souvenir. En mode source, modifiez uniquement le texte sous « ## Memory ». Gardez les quatre espaces au début de chaque ligne.</p>
+</details>
+<section hidden id="review">
+<div class="row"><b id="context"></b><span id="timer"></span></div>
+<article><h2>Texte actuel</h2><div id="before"></div></article>
+<article><h2>Proposition</h2><div id="after"></div></article>
+<div class="row"><button id="reject">Refuser</button><button id="approve">Valider</button></div>
+</section>
+<button hidden id="next">Vérifier les modifications</button>
+<footer>Session locale · 5 min maximum<button hidden id="close">Fermer la session</button></footer>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const el = id => document.getElementById(id);
+let token = location.hash.slice(1);
+history.replaceState(null, "", "/");
+let ticket = "", deadline = 0, busy = false, generation = 0;
+async function request(action) {
+  const headers = {Authorization: "Bearer " + token};
+  if (ticket) headers["X-Review"] = ticket;
+  const response = await fetch("/" + action, {
+    method:"POST", headers, cache:"no-store", credentials:"omit",
+    redirect:"error", signal:AbortSignal.timeout(4500)
+  });
+  if (!response.ok) throw new Error();
+  return response.json();
+}
+function reset(message) {
+  generation++;
+  ticket = "";
+  for (const id of ["before","after","context","timer"]) el(id).textContent = "";
+  el("review").hidden = true;
+  el("status").textContent = message;
+  el("next").hidden = el("close").hidden = el("guide").hidden = !token;
+  if (!token) el("folder").textContent = "";
+}
+function tick() {
+  if (!ticket) return;
+  const seconds = Math.ceil((deadline - Date.now())/1000);
+  if (seconds <= 0) reset("Délai écoulé. Vérifiez à nouveau les modifications.");
+  else el("timer").textContent = seconds + " s";
+}
+async function act(action) {
+  if (busy || !token) return;
+  busy = true;
+  const current = generation;
+  const buttons = document.querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
+  try {
+    const data = await request(action);
+    if (action === "connect") {
+      token = data.token;
+      el("folder").textContent = data.folder;
+      el("guide").open = true;
+    }
+    if (action === "close") token = "";
+    if (current !== generation || document.hidden) {
+      reset("Affichage suspendu. Vérifiez à nouveau les modifications.");
+      return;
+    }
+    if (action === "next" && data.nonce) {
+      el("guide").open = false;
+      ticket = data.nonce;
+      deadline = Date.parse(data.expires);
+      const country = data.site === "BE" ? "Belgique" : "Pologne";
+      el("context").textContent = (data.scope === "shared" ? "Partagé" : "Foyer") + " · " + country + " · v" + data.version;
+      el("before").textContent = data.before;
+      el("after").textContent = data.after;
+      el("status").textContent = "Valider remplacera le texte actuel. Refuser rétablira la note dans Obsidian.";
+      el("review").hidden = false;
+      el("next").hidden = true;
+      tick();
+    } else {
+      reset({
+        connect:"Enregistrez une modification sous « Memory » dans Obsidian, puis vérifiez-la ici.",
+        next:"Aucune correction en attente.",
+        approve:"Correction enregistrée · version " + data.version + ".",
+        reject:"Correction refusée. La note d’origine a été rétablie.",
+        close:"Session fermée."
+      }[action]);
+    }
+  } catch {
+    if (action === "connect") token = "";
+    reset(token ? "Résultat indisponible. Vérifiez la note et la session." : "Accès indisponible. Relancez la démonstration.");
+  } finally {
+    busy = false;
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+for (const id of ["next","approve","reject","close"]) el(id).onclick = () => act(id);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) reset("Affichage suspendu. Vérifiez à nouveau les modifications.");
+});
+window.addEventListener("pagehide", () => { token = ""; reset("Session interrompue."); });
+setInterval(tick, 500);
+let checking = false;
+setInterval(async () => {
+  if (!ticket || busy || checking) return;
+  const current = generation;
+  checking = true;
+  try { await request("check"); }
+  catch { if (!busy && generation === current) reset("Proposition indisponible. Vérifiez la note et la session."); }
+  finally { checking = false; }
+}, 2000);
+if (/^[a-zA-Z0-9_-]{43}$/.test(token)) act("connect");
+else { token = ""; reset("Ouvrez cette page depuis la démonstration locale."); }
+</script>
+</html>

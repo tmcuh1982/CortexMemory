@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.*_cache/
+dist/
+*.db*
+*.sqlite*
+.env*
+.DS_Store
+*.cmbackup
+*.key
+*.cmwitness
+*.cmreplica
