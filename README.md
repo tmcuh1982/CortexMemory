@@ -126,3 +126,7 @@ jamais exposer cette méthode sur les routes du robot.
 ## Licence
 
 CortexMemory est distribué sous [licence MIT](LICENSE).
+
+## Proposer un changement
+
+[Demander une évolution ou signaler un bug](https://github.com/tmcuh1982/CortexMemory/issues/new/choose) ne nécessite aucun fork. Pour proposer du code, consultez le [guide de contribution](CONTRIBUTING.md) et la [feuille de route](ROADMAP.md). Le projet reste sous [licence MIT](LICENSE).
