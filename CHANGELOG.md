@@ -12,6 +12,16 @@ Premier noyau SQLite et Pydantic. Portées privée, locale et commune, historiqu
 
 ## En développement
 
+- Persistance chiffrée facultative des profils et inscriptions simulées avec Vault. Reprise avec vérification de possession, nouvelle session par robot, révocation par identifiant et filtrage des anciennes archives. Les politiques et les codes restent volatils. Recette PL → Allemagne → BE → PL avec redémarrages.
+
+- Profil personnel versionné par personne et langue commune aux robots. Accès personnel ponctuel sur téléphone simulé sans session robot, révocation ciblée du téléphone et simulation PL → Allemagne → BE → PL. Le mode sans coffre conserve les préférences en mémoire.
+
+- Répétition hors ligne du premier Wireless PL. Contrôles de session publique, mode privé, interruption, révocation pendant une coupure et reprise sur base temporaire. Mesure des recherches locales uniquement. Qualification matérielle en attente.
+
+- Parcours iPhone étendu sur Poland et Shared avec vérification des versions, révocation en cours de consultation, contrôle des deux décisions tardives et accusé de masquage de la page. Refus Poland, validation Shared et révocation Shared confirmés sur iPhone physique. Lanceur Finder `iPhone.command`.
+
+- 26 décembre 2026 — qualification iPhone isolée sur Tailscale et TLS 1.3. Inscription WebAuthn, lecture et validation physique d’une correction belge fictive, révocation finale et purge vérifiées. Refus testé avec authentificateur virtuel. Option `phone` indépendante du noyau.
+
 - Documentation du démarrage depuis GitHub et mise à jour du procès-verbal de simulation du 24 décembre 2026.
 
 - Liaison de session pour CortexIdentity 0.9.0. Ajout de `session_binding` et

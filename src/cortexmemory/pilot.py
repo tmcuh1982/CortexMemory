@@ -41,7 +41,7 @@ class Pilot:
         device, session = self._service._verify(request)
         language = "fr"
         if session.person:
-            language = self._service._policies[session.person].language
+            language = self._service._profile(session.person).language
         return device.site, self._active, self._versions[self._active - 1], language
 
     def dialogue(self, request: Request, local: Callable[[], str]) -> str:

@@ -2,7 +2,8 @@
 
 import os
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from secrets import compare_digest, token_bytes
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 
 from . import Unavailable
 from .external import Replica
+from .personal import Directory
 from .witness import FileWitness, Witness
 
 
@@ -23,6 +25,11 @@ class _Journal(BaseModel):
     forgotten: dict[str, tuple[str, str, str, str]] = {}
     removed: set[UUID] = set()
     sequence: int = 0
+    retired: set[UUID] = set()
+    managed: set[str] = set()
+    phones: dict[UUID, str] = {}
+    profiles: dict[str, UUID] = {}
+    directory_revision: UUID | None = None
 
 
 def _publish(path: Path, payload: bytes) -> None:
@@ -96,7 +103,7 @@ class Vault:
                 from .simulation import Mailbox
 
                 self._save(db, _Journal(), Mailbox().dump())
-            self.check(db)
+            self._read_directory(db, self.check(db))
             self.read_mail(db)
 
     def _verified_payload(self, db: sqlite3.Connection) -> bytes:
@@ -175,8 +182,105 @@ class Vault:
         payload = self._seal(self._mail_label(db), data)
         db.execute("UPDATE vault_state SET mail=?", (payload,))
 
+    def _read_directory(self, db: sqlite3.Connection, state: _Journal) -> Directory:
+        if state.directory_revision is None:
+            return Directory()
+        try:
+            row = db.execute(
+                "SELECT payload FROM personal_state WHERE id=1 AND revision=?",
+                (str(state.directory_revision),),
+            ).fetchone()
+            if not row or not isinstance(row[0], bytes):
+                raise Unavailable
+            data = self._open(
+                self._label(db, b"personal/") + state.directory_revision.bytes, row[0]
+            )
+            result = Directory.model_validate_json(data)
+        except (sqlite3.Error, ValueError):
+            raise Unavailable from None
+        result.filter_restored(state.retired)
+        if any(
+            state.phones.get(key) != record.person or record.person not in state.managed
+            for key, record in result.phones.items()
+        ) or any(
+            state.profiles.get(person) != profile.revision
+            for person, profile in result.profiles.items()
+        ):
+            raise Unavailable
+        return result
+
+    def _store_directory(
+        self, db: sqlite3.Connection, state: _Journal, directory: Directory
+    ) -> None:
+        if state.directory_revision is None:
+            raise Unavailable
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS personal_state(id INTEGER PRIMARY KEY,revision TEXT NOT NULL,payload BLOB NOT NULL)"
+        )
+        payload = self._seal(
+            self._label(db, b"personal/") + state.directory_revision.bytes,
+            directory.model_dump_json().encode(),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO personal_state VALUES(1,?,?)",
+            (str(state.directory_revision), payload),
+        )
+
+    def read_personal(self, db: sqlite3.Connection) -> tuple[Directory, set[str]]:
+        try:
+            state = self.check(db)
+            return self._read_directory(db, state), state.managed
+        except sqlite3.Error:
+            raise Unavailable from None
+
+    @contextmanager
+    def personal(
+        self,
+        db: sqlite3.Connection,
+        *,
+        remove_person: str | None = None,
+        remove_phone: tuple[str, UUID] | None = None,
+    ) -> Iterator[tuple[Directory, set[str]]]:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self.check(db)
+            directory = self._read_directory(db, state)
+            prior = directory.model_copy(deep=True)
+            managed = set(state.managed)
+            # A restored snapshot can omit newer registrations. Invalidate those
+            # too, even if a different snapshot is subsequently restored.
+            removed = set()
+            if remove_phone is not None:
+                owner, key = remove_phone
+                if state.phones.get(key) != owner:
+                    raise Unavailable
+                removed.add(key)
+            if remove_person is not None:
+                removed.update(k for k, v in state.phones.items() if v == remove_person)
+                revision = state.profiles.pop(remove_person, None)
+                if revision:
+                    removed.add(revision)
+                directory.profiles.pop(remove_person, None)
+            for key in removed:
+                directory.phones.pop(key, None)
+                state.phones.pop(key, None)
+            yield directory, managed
+            if directory == prior and managed == state.managed and not removed:
+                return
+            state.managed.update(managed)
+            state.phones.update({k: v.person for k, v in directory.phones.items()})
+            for person, profile in directory.profiles.items():
+                previous = state.profiles.get(person)
+                if previous and previous != profile.revision:
+                    removed.add(previous)
+                state.profiles[person] = profile.revision
+            state.retired.update(removed)
+            state.directory_revision = uuid4()
+            self._store_directory(db, state, directory)
+            self._save(db, state, self.read_mail(db))
+
     def backup(self, db: sqlite3.Connection, path: Path) -> None:
-        self.check(db)
+        self._read_directory(db, self.check(db))
         self.read_mail(db)
         with closing(sqlite3.connect(":memory:")) as snapshot:
             db.backup(snapshot)
@@ -225,6 +329,8 @@ class Vault:
                 prior = _Journal.model_validate_json(self._open(label, row[0]))
                 if (
                     prior.sequence >= state.sequence
+                    or not prior.retired <= state.retired
+                    or not prior.managed <= state.managed
                     or not prior.removed <= state.removed
                     or not prior.forgotten.items() <= state.forgotten.items()
                 ):
@@ -266,6 +372,23 @@ class Vault:
                         "INSERT OR REPLACE INTO memories VALUES(?,?,?,?,?,0)",
                         (key, *fields),
                     )
+                if state.directory_revision is not None:
+                    # The archive is authenticated but may predate any registration.
+                    exists = db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_state'"
+                    ).fetchone()
+                    directory = Directory()
+                    if exists:
+                        row = db.execute(
+                            "SELECT revision FROM personal_state WHERE id=1"
+                        ).fetchone()
+                        if not row:
+                            raise Unavailable
+                        archived = state.model_copy(
+                            update={"directory_revision": UUID(row[0])}
+                        )
+                        directory = self._read_directory(db, archived)
+                    self._store_directory(db, state, directory)
                 mail = Mailbox()
                 mail.load(self.read_mail(db))
                 mail.filter_restored(state.removed)

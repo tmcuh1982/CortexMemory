@@ -60,3 +60,13 @@ Conserver et répliquer le registre indépendamment des archives. Le témoin seu
 ## Coupure d’une résidence
 
 L’hôte de test appelle `service.disconnect("PL")` ou `service.disconnect("BE")`. Le site perd immédiatement ses sessions, ses accords et sa file vocale. Les requêtes protégées échouent. L’autre résidence peut continuer à déposer des messages sur le serveur central. Aucun dépôt différé ni cache privé côté robot. La reconnexion avec `service.reconnect(site)` exige une nouvelle session et un nouvel appairage. Une révocation décidée pendant la coupure reste effective. Il s’agit d’une simulation applicative, sans transport réseau ni mesure de latence.
+
+## Profils et téléphones
+
+Le coffre chiffre le répertoire personnel dans un bloc AES-256-GCM distinct de la messagerie. Les données associées lient le bloc à sa fonction, à la lignée du coffre et à sa révision. Le répertoire contient les profils et les empreintes des secrets aléatoires d’inscription. Le secret du téléphone reste hors du serveur. Aucun identifiant de session, code, droit de foyer ou clé de robot n’y est stocké.
+
+Le registre de reprise chiffré et sa réplique éventuelle suivent également les personnes passées au mode inscrit, les identifiants des inscriptions et des révisions de profil, ainsi que les marqueurs de retrait. Ils ne contiennent ni le nom préféré ni le secret du téléphone. Les marqueurs persistent afin d’empêcher une ancienne archive de réactiver une inscription ou un profil remplacé. Une transaction met à jour la base et le registre avec le témoin existant. Toute divergence impose un arrêt et une vérification de la reprise.
+
+Après restauration, seules les entrées présentes dans l’archive et encore valides selon le registre courant sont disponibles. Si une ancienne préférence a été remplacée depuis la sauvegarde, elle est écartée. La langue par défaut de la politique est utilisée faute de version valide. Une inscription plus récente que l’archive peut nécessiter un nouvel enrôlement. Révoquer les anciennes références devenues inutiles. Ne jamais exploiter simultanément la copie et la base initiale. Éviter les anciennes versions du logiciel qui ne connaissent pas ce registre.
+
+Cette extension ne chiffre pas tous les souvenirs de la base active. Les protections système et les limites du témoin indépendant restent nécessaires. La recette concerne uniquement des données fictives.
