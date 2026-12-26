@@ -7,6 +7,12 @@ dependencies = [
     "pydantic>=2.10,<3",
 ]
 
+[project.optional-dependencies]
+phone = [
+    "qrcode>=8,<9",
+    "webauthn>=2.2,<3",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

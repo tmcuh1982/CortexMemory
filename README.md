@@ -52,11 +52,23 @@ with TemporaryDirectory() as folder, Store(Path(folder) / "demo.db") as db:
     assert service.search(sessions["BE"], "café") == [saved]
 ~~~
 
+## Profil personnel et mobilité
+
+Rejouer le [voyage avec un seul iPhone simulé](docs/mobilite.md) avec `uv run --offline --locked python scripts/travel_demo.py`. La personne conserve ses préférences en Pologne, en Allemagne et en Belgique. Chaque robot garde sa propre session et les droits de son foyer. Avec `Vault`, le profil et l’inscription du téléphone simulé sont chiffrés et survivent au redémarrage. La démonstration vérifie quatre redémarrages et la révocation. Sans coffre, le profil est volatil et l’inscription persistante est refusée.
+
 ## Obsidian
 
 Sur le Mac après installation, ouvrir dans Finder `scripts/Belgium.command`, `scripts/Poland.command` ou `scripts/Shared.command`. Le téléphone simulé s’ouvre dans le navigateur local. La page indique le dossier temporaire à ouvrir dans Obsidian. Les corrections se valident ou se refusent dans la page. Voir le [mode web](docs/obsidian.md#téléphone-web-local).
 
 Lancer `uv run python scripts/obsidian_demo.py --site PL --scope home`, puis ouvrir le dossier affiché comme coffre et consulter `Index.md`. Le [guide Obsidian](docs/obsidian.md) décrit la structure anglaise, les vues séparées BE, PL et Shared, les propositions de correction et les limites de confidentialité. L’export Markdown est désactivé par défaut. Les notes privées restent réservées au téléphone.
+
+## Premier Wireless en Pologne
+
+Rejouer le [scénario PL hors ligne](docs/qualification-wireless-pl.md) avec `uv run --offline --locked python scripts/qualify_wireless_pl.py`. Le rapport distingue les contrôles du noyau des essais matériels en attente. Aucun robot ni SDK requis.
+
+## Qualification iPhone
+
+Le [test iPhone sur Tailscale](docs/qualification-iphone.md) utilise une clé d’accès WebAuthn éphémère côté serveur et une correction Markdown fictive. Les dépendances de l’option `phone` sont réservées à ce test. Le simulateur local reste sur la boucle locale. Le mode `--extended` du script iPhone enchaîne le refus dans Poland, la validation dans Shared et la révocation en cours de consultation.
 
 ## API locale et téléphone simulé
 
@@ -90,7 +102,7 @@ Le [bilan de qualification Mac](docs/qualification-mac.md) maintient la restrict
 
 ## Limites avant déploiement
 
-Aucun appairage réel, authentification par téléphone, canal de transport sécurisé, restitution vocale, API distante, synchronisation hors ligne ni intégration matérielle. Les souvenirs de la base active restent en clair. L’oubli ne couvre pas les copies externes. Le code appelant peut construire les droits, donc réserver ce prototype à un processus de confiance et à des données synthétiques.
+En dehors du test iPhone isolé, le noyau ne fournit pas d’appairage physique, d’authentification par téléphone, de canal sécurisé distant, de restitution vocale ni de synchronisation hors ligne. Les souvenirs de la base active restent en clair. L’oubli ne couvre pas les copies externes. Le code appelant peut construire les droits, donc réserver ce prototype à un processus de confiance et à des données synthétiques.
 
 Le [cahier des charges](docs/cahier-des-charges.md) décrit la cible. Les tests couvrent les parties simulables de T01 à T18 indiquées dans le procès-verbal. La recette complète reste à effectuer. Priorités suivantes — isolation du service domestique, appairage et authentification forte, qualification sur disque indépendant et essais matériels.
 

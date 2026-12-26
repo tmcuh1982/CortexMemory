@@ -222,6 +222,25 @@ class Store:
             if query.casefold() in m.fact.text.casefold()
         ][:limit]
 
+    def _personal_memory(self, person: str, key: UUID) -> Memory:
+        """Trusted phone only. No robot site or household grant is needed."""
+        if self._vault:
+            self._vault.check(self._db)
+        row = self._db.execute(
+            """
+            SELECT r.payload FROM memories m JOIN revisions r
+              ON r.id=m.id AND r.version=m.current
+            WHERE m.id=? AND m.current>0 AND m.scope='private' AND m.owner=?
+            """,
+            (str(key), person),
+        ).fetchone()
+        if row is None:
+            raise Unavailable
+        item = Memory.model_validate_json(row[0])
+        if item.id != key or item.scope != "private" or item.owner != person:
+            raise Unavailable
+        return item
+
     def current(self, a: Access, key: UUID) -> Memory:
         """Fetch only one visible current revision."""
         if not isinstance(key, UUID):

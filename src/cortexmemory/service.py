@@ -5,11 +5,24 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
 from typing import TYPE_CHECKING
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import Field
 
-from . import Access, Fact, Identifier, Memory, Scope, Site, Store, Unavailable, _Model
+from . import (
+    Access,
+    Conflict,
+    Fact,
+    Identifier,
+    Memory,
+    Scope,
+    Site,
+    Store,
+    Unavailable,
+    _Model,
+)
+from .personal import PersonalProfile as PersonalProfile  # noqa: PLC0414 - public re-export
+from .personal import Registration, SavedProfile
 from .simulation import Delivery, Deposit, Event, FakeCalendar, Mailbox
 
 if TYPE_CHECKING:
@@ -28,6 +41,23 @@ class Device(_Model):
     @property
     def timezone(self) -> str:
         return {"PL": "Europe/Warsaw", "BE": "Europe/Brussels"}[self.site]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PhoneCredential:
+    """Synthetic handset possession factor. Never serialize into server state."""
+
+    id: UUID
+    secret: str
+
+
+@dataclass(frozen=True, repr=False)
+class _PersonalGrant:
+    person: str
+    code: str
+    expires: datetime
+    # None reads the profile, UUID reads one private memory, profile replaces preferences.
+    target: PersonalProfile | UUID | None
 
 
 class Policy(_Model):
@@ -85,6 +115,7 @@ class _Session:
     pairing: tuple[str, datetime] | None = field(default=None, repr=False)
     approved: str | None = None
     channel: str | None = field(default=None, repr=False)
+    registration: UUID | None = field(default=None, repr=False)
     calendar: tuple[str, datetime] | None = field(default=None, repr=False)
     speech: tuple[tuple[UUID, int, int], ...] = ()
     phone: tuple[str, UUID, datetime] | None = field(default=None, repr=False)
@@ -110,6 +141,8 @@ class Service:
         self._devices: dict[str, tuple[Device, bytes]] = {}
         self._sessions: dict[str, _Session] = {}
         self._policies: dict[str, Policy] = {}
+        self._profiles: dict[str, PersonalProfile] = {}
+        self._personal_grants: dict[SimulatedPhone, _PersonalGrant] = {}
         self._reminder_epochs: dict[str, int] = {}
 
     def provision(self, device: Device) -> str:
@@ -136,7 +169,124 @@ class Service:
         self._devices.pop(name, None)
         self._drop(name)
 
+    def enroll_phone(
+        self, verified_person: str, *, confirmed: bool = False
+    ) -> PhoneCredential:
+        """Trusted host only, following independent verification and consent."""
+        vault = self._store._vault
+        policy = self._policies.get(verified_person)
+        if not vault or not policy or not policy.recording or confirmed is not True:
+            raise Unavailable
+        credential = PhoneCredential(uuid4(), token_urlsafe(32))
+        with vault.personal(self._store._db) as (directory, managed):
+            first = verified_person not in managed
+            managed.add(verified_person)
+            directory.phones[credential.id] = Registration(
+                person=verified_person,
+                fingerprint=sha256(credential.secret.encode()).hexdigest(),
+            )
+        if first:
+            # Close previously simulated channels before enforcing registration.
+            self.configure(policy)
+        return credential
+
+    def resume_phone(
+        self, verified_person: str, credential: PhoneCredential
+    ) -> "SimulatedPhone":
+        vault = self._store._vault
+        if (
+            not vault
+            or verified_person not in self._policies
+            or not isinstance(credential, PhoneCredential)
+            or not isinstance(credential.id, UUID)
+        ):
+            raise Unavailable
+        directory, _ = vault.read_personal(self._store._db)
+        record = directory.phones.get(credential.id)
+        if (
+            not record
+            or record.person != verified_person
+            or not isinstance(credential.secret, str)
+            or not compare_digest(
+                record.fingerprint, sha256(credential.secret.encode()).hexdigest()
+            )
+        ):
+            raise Unavailable
+        phone = SimulatedPhone(self, verified_person)
+        phone._registration = credential.id
+        return phone
+
+    def _check_phone(self, phone: "SimulatedPhone") -> None:
+        if (
+            phone._service is not self
+            or phone._revoked
+            or phone._person not in self._policies
+        ):
+            raise Unavailable
+        vault = self._store._vault
+        if vault:
+            directory, managed = vault.read_personal(self._store._db)
+            if phone._registration is None:
+                if phone._person in managed:
+                    raise Unavailable
+            else:
+                record = directory.phones.get(phone._registration)
+                if not record or record.person != phone._person:
+                    raise Unavailable
+
+    def registration_ids(self, verified_person: str) -> tuple[UUID, ...]:
+        """Administrative inventory, including registrations missing from an old snapshot."""
+        vault = self._store._vault
+        if not vault or verified_person not in self._policies:
+            raise Unavailable
+        state = vault.check(self._store._db)
+        return tuple(
+            key for key, owner in state.phones.items() if owner == verified_person
+        )
+
+    def revoke_registration(self, verified_person: str, registration: UUID) -> None:
+        """Administrative removal by opaque ID, even if the handset is lost."""
+        vault = self._store._vault
+        if not vault or not isinstance(registration, UUID):
+            raise Unavailable
+        with vault.personal(
+            self._store._db, remove_phone=(verified_person, registration)
+        ):
+            pass
+        for phone in tuple(self._personal_grants):
+            if phone._registration == registration:
+                del self._personal_grants[phone]
+        self._drop(
+            *(
+                name
+                for name, session in self._sessions.items()
+                if session.registration == registration
+            )
+        )
+
+    def revoke_phone(self, phone: "SimulatedPhone") -> None:
+        """Invalidate only this simulated handset and the channels it paired."""
+        if phone._service is not self:
+            raise Unavailable
+        if phone._registration is not None and not phone._revoked:
+            self.revoke_registration(phone._person, phone._registration)
+        phone._revoked = True
+        self._personal_grants.pop(phone, None)
+        attached = [
+            name
+            for name, session in self._sessions.items()
+            if session.channel
+            and _matches(session.channel, phone._channels.get(name, ""))
+        ]
+        phone._channels.clear()
+        self._drop(*attached)
+
     def revoke_person(self, person: str) -> None:
+        vault = self._store._vault
+        if vault:
+            with vault.personal(self._store._db, remove_person=person):
+                pass
+        self._profiles.pop(person, None)
         self._invalidate(person)
         self._reminder_epochs[person] = self._reminder_epochs.get(person, 0) + 1
         with self._mail.transaction(self._store) as mail:
@@ -144,6 +294,9 @@ class Service:
 
     def _invalidate(self, person: str) -> None:
         self._policies.pop(person, None)
+        for phone, grant in tuple(self._personal_grants.items()):
+            if grant.person == person:
+                del self._personal_grants[phone]
         self._drop(
             *(
                 name
@@ -155,6 +308,48 @@ class Service:
     def configure(self, policy: Policy) -> None:
         self._invalidate(policy.person)
         self._policies[policy.person] = policy
+
+    def _profile(self, person: str) -> PersonalProfile:
+        policy = self._policies.get(person)
+        if not policy:
+            raise Unavailable
+        vault = self._store._vault
+        if vault:
+            directory, _ = vault.read_personal(self._store._db)
+            profile = directory.profiles.get(person)
+            return (
+                profile.value if profile else PersonalProfile(language=policy.language)
+            )
+        return self._profiles.get(person) or PersonalProfile(language=policy.language)
+
+    def authorize_personal(
+        self,
+        phone: "SimulatedPhone",
+        verified_person: str,
+        target: PersonalProfile | UUID | None = None,
+    ) -> str:
+        """Host only, after independent verification. Never expose to a robot."""
+        if (
+            phone._service is not self
+            or phone._revoked
+            or phone._person != verified_person
+            or verified_person not in self._policies
+            or (self._store._vault is not None and phone._registration is None)
+            or not isinstance(target, (PersonalProfile, UUID, type(None)))
+        ):
+            raise Unavailable
+        self._check_phone(phone)
+        now = datetime.now(UTC)
+        self._personal_grants = {
+            device: grant
+            for device, grant in self._personal_grants.items()
+            if now < grant.expires
+        }
+        code = token_urlsafe(32)
+        self._personal_grants[phone] = _PersonalGrant(
+            verified_person, code, now + timedelta(seconds=60), target
+        )
+        return code
 
     def set_private(self, device: str, enabled: bool) -> None:
         """Trusted local switch. Changing mode ends the current conversation."""
@@ -225,7 +420,9 @@ class Service:
         self._sessions[device.name] = replace(session, pairing=(code, deadline))
         return code
 
-    def _pair(self, name: str, code: str, person: str) -> str:
+    def _pair(
+        self, name: str, code: str, person: str, registration: UUID | None
+    ) -> str:
         session = self._sessions.get(name)
         if (
             not session
@@ -237,7 +434,9 @@ class Service:
         ):
             raise Unavailable
         channel = token_urlsafe(32)
-        self._sessions[name] = replace(session, approved=person, channel=channel)
+        self._sessions[name] = replace(
+            session, approved=person, channel=channel, registration=registration
+        )
         return channel
 
     def exchange(self, public: Request) -> Request:
@@ -257,6 +456,7 @@ class Service:
                 session.expires,
                 person=session.approved,
                 channel=session.channel,
+                registration=session.registration,
             ),
         )
 
@@ -487,11 +687,74 @@ class SimulatedPhone:
         self._service = service
         self._person = verified_person
         self._channels: dict[str, str] = {}
+        self._revoked = False
+        self._registration: UUID | None = None
+
+    def _consume_personal(self, code: str) -> _PersonalGrant:
+        self._service._check_phone(self)
+        grant = self._service._personal_grants.get(self)
+        if (
+            not grant
+            or not _matches(grant.code, code)
+            or grant.person != self._person
+            or grant.person not in self._service._policies
+            or datetime.now(UTC) >= grant.expires
+        ):
+            raise Unavailable
+        del self._service._personal_grants[self]
+        return grant
+
+    def profile(self, code: str) -> PersonalProfile:
+        if self._consume_personal(code).target is not None:
+            raise Unavailable
+        return self._service._profile(self._person)
+
+    def update_profile(self, code: str, *, confirmed: bool = False) -> PersonalProfile:
+        change = self._consume_personal(code).target
+        if (
+            not isinstance(change, PersonalProfile)
+            or confirmed is not True
+            or not self._service._policies[self._person].recording
+        ):
+            raise Unavailable
+        current = self._service._profile(self._person)
+        if change.version != current.version:
+            raise Conflict
+        saved = PersonalProfile(
+            version=current.version + 1,
+            language=change.language,
+            preferred_name=change.preferred_name,
+        )
+        store = self._service._store
+        if store._vault:
+            with store._vault.personal(store._db) as (directory, _):
+                previous = directory.profiles.get(self._person)
+                if (previous.value.version if previous else 0) != change.version:
+                    raise Conflict
+                directory.profiles[self._person] = SavedProfile(
+                    revision=uuid4(), value=saved
+                )
+        else:
+            self._service._profiles[self._person] = saved
+        return saved
+
+    def personal_memory(self, code: str) -> Memory:
+        grant = self._consume_personal(code)
+        if not isinstance(grant.target, UUID):
+            raise Unavailable
+        item = self._service._store._personal_memory(self._person, grant.target)
+        if datetime.now(UTC) >= grant.expires:
+            raise Unavailable
+        return item
 
     def pair(self, device: str, code: str) -> None:
-        self._channels[device] = self._service._pair(device, code, self._person)
+        self._service._check_phone(self)
+        self._channels[device] = self._service._pair(
+            device, code, self._person, self._registration
+        )
 
     def _bound(self, device: str) -> tuple[Device, _Session]:
+        self._service._check_phone(self)
         session = self._service._sessions.get(device)
         if (
             not session
