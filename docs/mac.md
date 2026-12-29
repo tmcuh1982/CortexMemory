@@ -10,7 +10,7 @@ La création génère localement 32 octets aléatoires et refuse de remplacer un
 
 ## FileVault et support physique
 
-Vérifier `/usr/bin/fdesetup status` sur le Mac. Les souvenirs de la base active restant en clair, réserver les essais aux données synthétiques. Pour activer le chiffrement, suivre la [procédure Apple](https://support.apple.com/fr-fr/guide/mac-help/mh11785/mac) dans Réglages Système → Confidentialité et sécurité → FileVault. Le titulaire s’authentifie directement auprès de macOS et choisit sa méthode de récupération. Garder la clé de secours hors du Mac et du dépôt. La clé de FileVault et celle de CortexMemory ont des usages distincts.
+Vérifier `/usr/bin/fdesetup status` sur le Mac. Les projections Markdown restant en clair, réserver les essais aux données synthétiques. Pour activer le chiffrement, suivre la [procédure Apple](https://support.apple.com/fr-fr/guide/mac-help/mh11785/mac) dans Réglages Système → Confidentialité et sécurité → FileVault. Le titulaire s’authentifie directement auprès de macOS et choisit sa méthode de récupération. Garder la clé de secours hors du Mac et du dépôt. La clé de FileVault et celle de CortexMemory ont des usages distincts.
 
 La commande de maintenance vérifie que le dossier de sauvegarde repose sur un volume externe monté, accessible en écriture et associé à des partitions physiques externes signalées par diskutil. Un volume logique du disque interne, une image disque, un chemin symbolique ou une identification incertaine sont refusés. La validation suppose que la base active reste sur le disque interne du Mac. Vérifier la disponibilité continue du support avant le lancement.
 
@@ -64,6 +64,6 @@ Cette opération explicite authentifie le registre externe. Si le témoin local 
 
 ## Limites de reprise
 
-Une copie quotidienne ne suffit pas pour survivre à la perte du Mac. La réplique externe est tenue à jour de façon synchrone. La récupération de la clé, la rotation des secrets et la protection contre un retour simultané du Mac et du support externe restent à organiser. La réplique partage le support des archives et ne doit pas être restaurée avec une ancienne archive. Sans clé, registre et témoin à jour, la restauration échoue. Suivre la [procédure hors ligne](reprise.md). La base active conserve les souvenirs en clair.
+Une copie quotidienne ne suffit pas pour survivre à la perte du Mac. La réplique externe est tenue à jour de façon synchrone. La récupération de la clé, la rotation des secrets et la protection contre un retour simultané du Mac et du support externe restent à organiser. La réplique partage le support des archives et ne doit pas être restaurée avec une ancienne archive. Sans clé, registre et témoin à jour, la restauration échoue. Suivre la [procédure hors ligne](reprise.md). Voir aussi la [migration des souvenirs](reprise.md#souvenirs-et-historique).
 
 Les tests unitaires interceptent les appels au Trousseau. Le [procès-verbal de qualification Mac](qualification-mac.md) distingue les contrôles réellement effectués sur cet hôte et les essais encore nécessaires.

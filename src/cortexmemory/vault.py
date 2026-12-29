@@ -14,9 +14,10 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel
 
-from . import Unavailable
+from . import Memory, Unavailable
+from . import memory_storage as storage
 from .external import Replica
-from .personal import Directory
+from .personal import Directory, Passkey
 from .witness import FileWitness, Witness
 
 
@@ -27,9 +28,11 @@ class _Journal(BaseModel):
     sequence: int = 0
     retired: set[UUID] = set()
     managed: set[str] = set()
+    counters: dict[UUID, int] = {}
     phones: dict[UUID, str] = {}
     profiles: dict[str, UUID] = {}
     directory_revision: UUID | None = None
+    memory_revision: UUID | None = None
 
 
 def _publish(path: Path, payload: bytes) -> None:
@@ -80,7 +83,11 @@ class Vault:
 
     def bind(self, db: sqlite3.Connection) -> None:
         fresh = not db.execute("SELECT 1 FROM vault_state").fetchone()
+        if not storage.present(db):
+            raise Unavailable
         if fresh:
+            if db.execute("SELECT 1 FROM memory_state").fetchone():
+                raise Unavailable
             if self.path.exists():
                 raise Unavailable
             self.path.touch(mode=0o600, exist_ok=False)
@@ -102,7 +109,10 @@ class Vault:
                 )
                 from .simulation import Mailbox
 
-                self._save(db, _Journal(), Mailbox().dump())
+                state = _Journal(memory_revision=uuid4())
+                with closing(storage.workspace()) as work:
+                    self._store_memories(db, work, state)
+                self._save(db, state, Mailbox().dump())
             self._read_directory(db, self.check(db))
             self.read_mail(db)
 
@@ -152,12 +162,49 @@ class Vault:
             self.replica.advance(previous, payload)
         self.witness.advance(previous, sha256(payload).digest())
 
-    def forget(self, db: sqlite3.Connection, key: UUID) -> None:
+    def _store_memories(
+        self, db: sqlite3.Connection, work: sqlite3.Connection, state: _Journal
+    ) -> None:
+        revision = state.memory_revision or UUID(int=0)
+        label = self._label(db, b"memories/") + revision.bytes
+        storage.put(db, revision, self._seal(label, work.serialize()))
+
+    def _unpack_memories(
+        self, db: sqlite3.Connection, work: sqlite3.Connection
+    ) -> UUID:
+        revision, data = storage.get(db)
+        label = self._label(db, b"memories/") + revision.bytes
+        storage.unpack(work, self._open(label, data))
+        return revision
+
+    def load_memories(self, db: sqlite3.Connection, work: sqlite3.Connection) -> None:
         state = self.check(db)
-        state.forgotten[str(key)] = db.execute(
-            "SELECT owner,operation,site,scope FROM memories WHERE id=?", (str(key),)
-        ).fetchone()
+        if self._unpack_memories(db, work) != (state.memory_revision or UUID(int=0)):
+            raise Unavailable
+
+    def save_memories(
+        self, db: sqlite3.Connection, work: sqlite3.Connection, forgotten: UUID | None
+    ) -> None:
+        state = self.check(db)
+        if forgotten is not None:
+            state.forgotten[str(forgotten)] = work.execute(
+                "SELECT owner,operation,site,scope FROM memories WHERE id=? AND current=0",
+                (str(forgotten),),
+            ).fetchone()
+        state.memory_revision = uuid4()
+        self._store_memories(db, work, state)
         self._save(db, state, self.read_mail(db))
+
+    def _restore_memories(self, db: sqlite3.Connection, state: _Journal) -> None:
+        with closing(storage.workspace()) as work:
+            self._unpack_memories(db, work)
+            for key, fields in state.forgotten.items():
+                work.execute("DELETE FROM revisions WHERE id=?", (key,))
+                work.execute(
+                    "INSERT OR REPLACE INTO memories VALUES(?,?,?,?,?,0)",
+                    (key, *fields),
+                )
+            self._store_memories(db, work, state)
 
     def _mail_label(self, db: sqlite3.Connection) -> bytes:
         sequence = db.execute("SELECT sequence FROM vault_state WHERE id=1").fetchone()[
@@ -199,6 +246,14 @@ class Vault:
         except (sqlite3.Error, ValueError):
             raise Unavailable from None
         result.filter_restored(state.retired)
+        for key, entry in result.phones.items():
+            if isinstance(entry, Passkey):
+                # An older archive must never lower a signature counter.
+                if key not in state.counters or entry.counter > state.counters[key]:
+                    raise Unavailable
+                result.phones[key] = entry.model_copy(
+                    update={"counter": state.counters[key]}
+                )
         if any(
             state.phones.get(key) != record.person or record.person not in state.managed
             for key, record in result.phones.items()
@@ -264,11 +319,17 @@ class Vault:
             for key in removed:
                 directory.phones.pop(key, None)
                 state.phones.pop(key, None)
+                state.counters.pop(key, None)
             yield directory, managed
             if directory == prior and managed == state.managed and not removed:
                 return
             state.managed.update(managed)
             state.phones.update({k: v.person for k, v in directory.phones.items()})
+            for key, entry in directory.phones.items():
+                if isinstance(entry, Passkey):
+                    if entry.counter < state.counters.get(key, 0):
+                        raise Unavailable
+                    state.counters[key] = entry.counter
             for person, profile in directory.profiles.items():
                 previous = state.profiles.get(person)
                 if previous and previous != profile.revision:
@@ -279,9 +340,79 @@ class Vault:
             self._store_directory(db, state, directory)
             self._save(db, state, self.read_mail(db))
 
+    def _upgrade_legacy(self, db: sqlite3.Connection) -> None:
+        """Only for trusted old databases staged wholly in RAM."""
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA secure_delete=ON")
+        with closing(storage.workspace()) as work, db:
+            storage.initialize(db)
+            work.executemany(
+                "INSERT INTO memories VALUES(?,?,?,?,?,?)",
+                db.execute(
+                    "SELECT id,owner,operation,site,scope,current FROM memories"
+                ),
+            )
+            for key, version, payload in db.execute(
+                "SELECT id,version,payload FROM revisions ORDER BY rowid"
+            ):
+                try:
+                    m = Memory.model_validate_json(payload)
+                except ValueError:
+                    raise Unavailable from None
+                if (
+                    str(m.id) != key
+                    or m.version != version
+                    or version < 1
+                    or not work.execute(
+                        "SELECT 1 FROM memories WHERE id=? AND owner=? AND site=? AND scope=? AND current>=?",
+                        (key, m.owner, m.site, m.scope, version),
+                    ).fetchone()
+                ):
+                    raise Unavailable
+                work.execute(
+                    "INSERT INTO revisions VALUES(?,?,?)", (key, version, payload)
+                )
+            if work.execute(
+                "SELECT 1 FROM memories m WHERE current!=(SELECT count(*) FROM revisions WHERE id=m.id)"
+            ).fetchone():
+                raise Unavailable
+            self._store_memories(db, work, _Journal())
+            db.execute("DELETE FROM revisions")
+            db.execute("DELETE FROM memories")
+        db.execute("VACUUM")
+
+    def migrate_memories(self, source: Path, destination: Path) -> None:
+        """Offline, explicit legacy import. Never overwrite the original."""
+        if (
+            source.is_symlink()
+            or destination.exists()
+            or destination.is_symlink()
+            or not self.path.is_file()
+        ):
+            raise Unavailable
+        with closing(sqlite3.connect(":memory:")) as db:
+            with closing(
+                sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)
+            ) as old:
+                old.backup(db)
+            db.execute("ATTACH DATABASE ? AS recovery", (str(self.path),))
+            state = self.check(db)
+            if state.memory_revision is not None or storage.present(db):
+                raise Unavailable
+            self._read_directory(db, state)
+            self.read_mail(db)
+            self._upgrade_legacy(db)
+            with db:
+                self._restore_memories(db, state)
+            with closing(storage.workspace()) as work:
+                self.load_memories(db, work)
+            _publish(destination, db.serialize())
+
     def backup(self, db: sqlite3.Connection, path: Path) -> None:
         self._read_directory(db, self.check(db))
         self.read_mail(db)
+        with closing(storage.workspace()) as work:
+            self.load_memories(db, work)
         with closing(sqlite3.connect(":memory:")) as snapshot:
             db.backup(snapshot)
             _publish(path, self._seal(b"CM1/backup", snapshot.serialize()))
@@ -295,6 +426,10 @@ class Vault:
             ):
                 raise Unavailable
             self.read_mail(db)
+            if not storage.present(db):
+                self._upgrade_legacy(db)
+            with closing(storage.workspace()) as work:
+                self._unpack_memories(db, work)
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise Unavailable
 
@@ -356,6 +491,8 @@ class Vault:
         raw = self._open(b"CM1/backup", archive.read_bytes())
         with closing(sqlite3.connect(":memory:")) as db:
             db.deserialize(raw)
+            if not storage.present(db):
+                self._upgrade_legacy(db)
             db.execute("PRAGMA secure_delete=ON")
             db.execute("ATTACH DATABASE ? AS recovery", (str(self.path),))
             with db:
@@ -366,12 +503,7 @@ class Vault:
                     < db.execute("SELECT sequence FROM vault_state").fetchone()[0]
                 ):
                     raise Unavailable
-                for key, fields in state.forgotten.items():
-                    db.execute("DELETE FROM revisions WHERE id=?", (key,))
-                    db.execute(
-                        "INSERT OR REPLACE INTO memories VALUES(?,?,?,?,?,0)",
-                        (key, *fields),
-                    )
+                self._restore_memories(db, state)
                 if state.directory_revision is not None:
                     # The archive is authenticated but may predate any registration.
                     exists = db.execute(

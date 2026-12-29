@@ -224,3 +224,43 @@ def test_no_unencrypted_enrollment(tmp_path):
             s.enroll_phone(OWNER, confirmed=True)
         save(s, SimulatedPhone(s, OWNER))
     assert ALIAS.encode() not in (tmp_path / "plain.db").read_bytes()
+
+
+def test_passkey_counter_and_retirement(tmp_path, key):
+    from cortexmemory.personal import Passkey
+    from cortexmemory.service import PhoneCredential
+
+    record = Passkey(
+        person=OWNER,
+        origin="https://demo.example",
+        peer_hash="a" * 64,
+        credential_id="abcd",
+        public_key="bc" * 64,
+        handle="cc" * 32,
+        counter=1,
+    )
+    archive = tmp_path / "before.cmbackup"
+    with boot(tmp_path, key) as s:
+        with pytest.raises(Unavailable):
+            s.enroll_passkey(record)
+        rid = s.enroll_passkey(record, confirmed=True)
+        with pytest.raises(Unavailable):
+            s.passkey("other", rid)
+        with pytest.raises(Unavailable):
+            s.resume_phone(OWNER, PhoneCredential(rid, "fake"))
+        s._store.backup(archive)
+        s._accept_assertion(rid, record, 2)
+        with pytest.raises(Unavailable):
+            s._accept_assertion(rid, record, 3)
+    assert record.public_key.encode() not in (tmp_path / "live.db").read_bytes()
+    vault = Vault(key, tmp_path / "register.db")
+    vault.restore(archive, tmp_path / "restored.db")
+    with boot(tmp_path, key, "restored.db") as s:
+        restored = s.passkey(OWNER, rid)
+        assert restored.counter == 2
+        with pytest.raises(Unavailable):
+            s._accept_assertion(rid, restored, 2)
+        s.revoke_registration(OWNER, rid)
+    vault.restore(archive, tmp_path / "again.db")
+    with boot(tmp_path, key, "again.db") as s, pytest.raises(Unavailable):
+        s.passkey(OWNER, rid)

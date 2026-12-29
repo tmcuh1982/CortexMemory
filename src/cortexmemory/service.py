@@ -21,8 +21,8 @@ from . import (
     Unavailable,
     _Model,
 )
+from .personal import Passkey, Registration, SavedProfile
 from .personal import PersonalProfile as PersonalProfile  # noqa: PLC0414 - public re-export
-from .personal import Registration, SavedProfile
 from .simulation import Delivery, Deposit, Event, FakeCalendar, Mailbox
 
 if TYPE_CHECKING:
@@ -190,6 +190,54 @@ class Service:
             self.configure(policy)
         return credential
 
+    def enroll_passkey(self, record: Passkey, *, confirmed: bool = False) -> UUID:
+        """Trusted adapter only, after verified registration and proof of possession."""
+        vault = self._store._vault
+        policy = self._policies.get(record.person)
+        if not vault or not policy or not policy.recording or confirmed is not True:
+            raise Unavailable
+        key = uuid4()
+        with vault.personal(self._store._db) as (directory, managed):
+            if any(
+                isinstance(item, Passkey) and item.credential_id == record.credential_id
+                for item in directory.phones.values()
+            ):
+                raise Unavailable
+            managed.add(record.person)
+            directory.phones[key] = record
+        self.configure(policy)
+        return key
+
+    def passkey(self, person: str, key: UUID) -> Passkey:
+        vault = self._store._vault
+        if not vault or person not in self._policies:
+            raise Unavailable
+        directory, _ = vault.read_personal(self._store._db)
+        record = directory.phones.get(key)
+        if not isinstance(record, Passkey) or record.person != person:
+            raise Unavailable
+        return record
+
+    def _accept_assertion(
+        self, key: UUID, expected: Passkey, counter: int
+    ) -> "SimulatedPhone":
+        """Only called by the trusted verifier after checking a fresh signature."""
+        vault = self._store._vault
+        if (
+            not vault
+            or expected.person not in self._policies
+            or not 0 <= counter <= 4294967295
+            or (counter <= expected.counter and (counter or expected.counter))
+        ):
+            raise Unavailable
+        with vault.personal(self._store._db) as (directory, _):
+            if directory.phones.get(key) != expected:
+                raise Unavailable
+            directory.phones[key] = expected.model_copy(update={"counter": counter})
+        phone = SimulatedPhone(self, expected.person)
+        phone._registration = key
+        return phone
+
     def resume_phone(
         self, verified_person: str, credential: PhoneCredential
     ) -> "SimulatedPhone":
@@ -204,7 +252,7 @@ class Service:
         directory, _ = vault.read_personal(self._store._db)
         record = directory.phones.get(credential.id)
         if (
-            not record
+            not isinstance(record, Registration)
             or record.person != verified_person
             or not isinstance(credential.secret, str)
             or not compare_digest(

@@ -79,35 +79,53 @@ class Memory(_Model):
 
 
 class Store:
-    """One local SQLite connection per worker. Close after use."""
+    """Encrypted local store. Without Vault, only this process can reopen it."""
 
     def __init__(self, path: Path, *, vault: "Vault | None" = None) -> None:
+        from . import memory_storage
+
         self._vault = vault
         self._projections: set[Projection] = set()
+        fresh = not path.exists() or path.stat().st_size == 0
         if not path.exists():
             path.touch(mode=0o600)
         self._db = sqlite3.connect(path)
-        self._db.execute("PRAGMA secure_delete=ON")
-        self._db.executescript("""
-        CREATE TABLE IF NOT EXISTS vault_state(
-          id INTEGER PRIMARY KEY, lineage BLOB NOT NULL, mail BLOB, sequence INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS memories(
-          id TEXT PRIMARY KEY, owner TEXT NOT NULL, operation TEXT NOT NULL,
-          site TEXT NOT NULL, scope TEXT NOT NULL, current INTEGER NOT NULL,
-          UNIQUE(owner,operation));
-        CREATE TABLE IF NOT EXISTS revisions(
-          id TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL,
-          PRIMARY KEY(id,version));
-        """)
-
+        self._work = memory_storage.workspace()
         try:
+            self._db.execute("PRAGMA secure_delete=ON")
+            if fresh:
+                self._db.executescript(memory_storage.SCHEMA)
+                self._db.execute(
+                    "CREATE TABLE vault_state(id INTEGER PRIMARY KEY, lineage BLOB NOT NULL, mail BLOB, sequence INTEGER NOT NULL)"
+                )
+                memory_storage.initialize(self._db)
             if vault:
                 vault.bind(self._db)
             elif self._db.execute("SELECT 1 FROM vault_state").fetchone():
                 raise Unavailable
+            elif fresh:
+                with self._db:
+                    memory_storage.simulate(self._db, self._work, save=True)
+            self._load()
         except Exception:
             self.close()
             raise
+
+    def _load(self) -> None:
+        from . import memory_storage
+
+        if self._vault:
+            self._vault.load_memories(self._db, self._work)
+        else:
+            memory_storage.simulate(self._db, self._work)
+
+    def _persist(self, forgotten: UUID | None = None) -> None:
+        from . import memory_storage
+
+        if self._vault:
+            self._vault.save_memories(self._db, self._work, forgotten)
+        else:
+            memory_storage.simulate(self._db, self._work, save=True)
 
     def backup(self, path: Path) -> None:
         if not self._vault:
@@ -119,6 +137,7 @@ class Store:
         try:
             self._purge_views()
         finally:
+            self._work.close()
             self._db.close()
 
     def _purge_views(
@@ -175,9 +194,8 @@ class Store:
         origin: Site | None = None,
     ) -> list[Memory]:
         rights = self._rights(a)
-        if self._vault:
-            self._vault.check(self._db)
-        rows = self._db.execute(
+        self._load()
+        rows = self._work.execute(
             """
         SELECT r.payload FROM memories m JOIN revisions r ON r.id=m.id
         WHERE m.current>0 AND (? OR r.version=m.current)
@@ -224,9 +242,8 @@ class Store:
 
     def _personal_memory(self, person: str, key: UUID) -> Memory:
         """Trusted phone only. No robot site or household grant is needed."""
-        if self._vault:
-            self._vault.check(self._db)
-        row = self._db.execute(
+        self._load()
+        row = self._work.execute(
             """
             SELECT r.payload FROM memories m JOIN revisions r
               ON r.id=m.id AND r.version=m.current
@@ -260,10 +277,11 @@ class Store:
         return rows
 
     def _save(self, m: Memory) -> Memory:
-        self._db.execute(
+        self._work.execute(
             "INSERT INTO revisions VALUES(?,?,?)",
             (str(m.id), m.version, m.model_dump_json()),
         )
+        self._persist()
         return m
 
     def create(
@@ -279,11 +297,10 @@ class Store:
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
             owner = self._rights(a)[0]
-            if self._vault:
-                self._vault.check(self._db)
+            self._load()
             if not (a.recording and confirmed is True and self._can_write(a, scope)):
                 raise Unavailable
-            row = self._db.execute(
+            row = self._work.execute(
                 "SELECT id FROM memories WHERE owner=? AND operation=?",
                 (owner, str(operation)),
             ).fetchone()
@@ -309,7 +326,7 @@ class Store:
                 captured=datetime.now(UTC),
                 fact=fact,
             )
-            self._db.execute(
+            self._work.execute(
                 "INSERT INTO memories VALUES(?,?,?,?,?,1)",
                 (str(m.id), owner, str(operation), a.site, scope),
             )
@@ -380,7 +397,7 @@ class Store:
                 raise Unavailable
             m = self._lock(a, key, expected, confirmed, "correct")
             self._purge_views(key=key)
-            self._db.execute(
+            self._work.execute(
                 "UPDATE memories SET current=current+1 WHERE id=?", (str(key),)
             )
             return self._save(
@@ -402,7 +419,6 @@ class Store:
         with self._db:
             self._lock(a, key, expected, confirmed, "delete")
             self._purge_views(key=key)
-            if self._vault:
-                self._vault.forget(self._db, key)
-            self._db.execute("DELETE FROM revisions WHERE id=?", (str(key),))
-            self._db.execute("UPDATE memories SET current=0 WHERE id=?", (str(key),))
+            self._work.execute("DELETE FROM revisions WHERE id=?", (str(key),))
+            self._work.execute("UPDATE memories SET current=0 WHERE id=?", (str(key),))
+            self._persist(key)
