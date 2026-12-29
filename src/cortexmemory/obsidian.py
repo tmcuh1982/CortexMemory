@@ -266,14 +266,8 @@ class Projection:
                 raise
 
     def _prefix(self, item: Memory) -> str:
-        # Only the first timestamp, after SQL has authorized the current revision.
-        created = self._service._store._db.execute(
-            "SELECT json_extract(payload,'$.captured') FROM revisions WHERE id=? AND version=1",
-            (str(item.id),),
-        ).fetchone()
-        if not created:
-            raise Unavailable
-        return _header(item, created[0])
+        first = self._service._store.history(self._access(), item.id)[-1]
+        return _header(item, first.model_dump(mode="json")["captured"])
 
     def proposal(self, key: UUID) -> Proposal | None:
         """Only the body can change. No YAML parser, links, tools or commands."""

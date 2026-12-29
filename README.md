@@ -52,6 +52,10 @@ with TemporaryDirectory() as folder, Store(Path(folder) / "demo.db") as db:
     assert service.search(sessions["BE"], "café") == [saved]
 ~~~
 
+## Chiffrement des souvenirs
+
+Utiliser `Store(path, vault=vault)` pour conserver les souvenirs après arrêt. Le contenu, les versions, les propriétaires et les index de visibilité sont chiffrés ensemble. Le processus de confiance applique les permissions en mémoire avant restitution. Sans coffre, réserver les fichiers aux essais temporaires. [Migration et restauration des bases existantes](docs/reprise.md#souvenirs-et-historique).
+
 ## Profil personnel et mobilité
 
 Rejouer le [voyage avec un seul iPhone simulé](docs/mobilite.md) avec `uv run --offline --locked python scripts/travel_demo.py`. La personne conserve ses préférences en Pologne, en Allemagne et en Belgique. Chaque robot garde sa propre session et les droits de son foyer. Avec `Vault`, le profil et l’inscription du téléphone simulé sont chiffrés et survivent au redémarrage. La démonstration vérifie quatre redémarrages et la révocation. Sans coffre, le profil est volatil et l’inscription persistante est refusée.
@@ -67,6 +71,10 @@ Lancer `uv run python scripts/obsidian_demo.py --site PL --scope home`, puis ouv
 Rejouer le [scénario PL hors ligne](docs/qualification-wireless-pl.md) avec `uv run --offline --locked python scripts/qualify_wireless_pl.py`. Le rapport distingue les contrôles du noyau des essais matériels en attente. Aucun robot ni SDK requis.
 
 ## Qualification iPhone
+
+Avec la clé déjà inscrite, lancer le [parcours des trois coffres](docs/qualification-iphone.md#corrections-avec-la-clé-permanente) via `uv run --locked --extra phone python -I -u scripts/qualify_phone.py --passkey corrections`. Une authentification ouvre les lectures de la session sur iPhone. Chaque validation et chaque refus exigent une nouvelle signature. Six décisions sur des notes fictives permettent de vérifier séparément Belgium, Poland et Shared. [Configurer la durée et reprendre après rechargement de Safari](docs/qualification-iphone.md#régler-les-délais-et-reprendre-dans-safari).
+
+Le [parcours durable](docs/qualification-iphone.md#inscription-durable) utilise `--passkey enroll`, puis `--passkey travel` ou `--passkey revoke`. Sur le Mac, le Trousseau protège le coffre dédié au profil fictif Traveller. Chaque étape nécessite une nouvelle signature. Les deux robots et le déplacement sont simulés.
 
 Le [test iPhone sur Tailscale](docs/qualification-iphone.md) utilise une clé d’accès WebAuthn éphémère côté serveur et une correction Markdown fictive. Les dépendances de l’option `phone` sont réservées à ce test. Le simulateur local reste sur la boucle locale. Le mode `--extended` du script iPhone enchaîne le refus dans Poland, la validation dans Shared et la révocation en cours de consultation.
 
@@ -102,7 +110,7 @@ Le [bilan de qualification Mac](docs/qualification-mac.md) maintient la restrict
 
 ## Limites avant déploiement
 
-En dehors du test iPhone isolé, le noyau ne fournit pas d’appairage physique, d’authentification par téléphone, de canal sécurisé distant, de restitution vocale ni de synchronisation hors ligne. Les souvenirs de la base active restent en clair. L’oubli ne couvre pas les copies externes. Le code appelant peut construire les droits, donc réserver ce prototype à un processus de confiance et à des données synthétiques.
+En dehors du test iPhone isolé, le noyau ne fournit pas d’appairage physique, d’authentification par téléphone, de canal sécurisé distant, de restitution vocale ni de synchronisation hors ligne. Les souvenirs et leur historique sont chiffrés dans la base active. Sans Vault, la clé de simulation disparaît à la fin du processus. L’oubli ne couvre pas les copies externes. Le code appelant peut construire les droits, donc réserver ce prototype à un processus de confiance et à des données synthétiques.
 
 Le [cahier des charges](docs/cahier-des-charges.md) décrit la cible. Les tests couvrent les parties simulables de T01 à T18 indiquées dans le procès-verbal. La recette complète reste à effectuer. Priorités suivantes — isolation du service domestique, appairage et authentification forte, qualification sur disque indépendant et essais matériels.
 

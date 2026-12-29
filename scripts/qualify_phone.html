@@ -14,25 +14,32 @@ button{color:white;background:#125949;border:none;padding:1rem;border-radius:.75
 <section hidden id="review"><h3 id="title"></h3><article>Texte actuel<br><b id="before"></b></article>
 <article>Proposition<br><b id="after"></b></article>
 <button id="reject">Refuser</button><button id="approve">Valider</button></section>
+<button hidden id="logout">Se déconnecter</button>
 <script nonce="NONCE">
 const el=id=>document.getElementById(id);
 let poll, generation=0;
 let token=location.hash.slice(1), options, choices, timer;
+const storageKey="CortexMemory.corrections.v1";
+const fresh=location.hash.length>0;
 history.replaceState(null,"","/");
+function forget(){try{sessionStorage.removeItem(storageKey);}catch{}}
+function save(){try{sessionStorage.setItem(storageKey,token);}catch{}}
+function restore(){try{return sessionStorage.getItem(storageKey)||"";}catch{return "";}}
 const dec=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 function clearUI(){
  generation++;clearInterval(timer);clearTimeout(poll);
  el("title").textContent="";
- for(const id of ["register","read","review"]) el(id).hidden=true;
+ for(const id of ["register","read","review","logout"]) el(id).hidden=true;
  el("before").textContent=el("after").textContent="";
 }
 function end(msg){
+ forget();
  clearInterval(timer);clearUI();token="";options=choices=null;el("status").textContent=msg;
 }
 async function monitor(id){
  if(generation!==id)return;
- const send=path=>fetch("/"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:"{}",credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(4000)});
+ const send=path=>fetch("/"+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:"{}",credentials:"same-origin",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(4000)});
  try{
   const r=await send("status");
   if(!r.ok)throw Error();
@@ -51,7 +58,7 @@ async function run(action){
   clearUI();
   el("status").textContent="Vérification en cours…";
   let body={};
-  if(action!=="start"){
+  if(action!=="reauth" && action!=="start" && action!=="resume" && action!=="logout" && !(action==="read" && !options)){
    const reg=action==="register", publicKey=choices ? choices[action] : options;
    publicKey.challenge=dec(publicKey.challenge);
    if(reg) publicKey.user.id=dec(publicKey.user.id);
@@ -62,21 +69,54 @@ async function run(action){
    else Object.assign(response,{signature:enc(c.response.signature),authenticatorData:enc(c.response.authenticatorData),userHandle:c.response.userHandle?enc(c.response.userHandle):null});
    body={id:c.id,rawId:enc(c.rawId),type:c.type,response};
   }
-  const r=await fetch("/"+action,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"omit",redirect:"error",cache:"no-store"});
+  const r=await fetch("/"+action,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"same-origin",redirect:"error",cache:"no-store"});
   if(!r.ok)throw Error();
   const data=await r.json();
+  if(data.wait){
+   forget();choices=options=null;
+   const until=Date.now()+data.milliseconds;
+   const label=data.wait===1?"Inactivité":"Durée totale";
+   const tick=()=>el("status").textContent=label+" · Gardez Safari ouvert · "+Math.max(0,Math.ceil((until-Date.now())/1000))+" s";
+   tick();timer=setInterval(tick,250);
+   await new Promise(resolve=>setTimeout(resolve,data.milliseconds+800));
+   clearUI();
+   const probe=await fetch("/resume",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:"{}",credentials:"same-origin",redirect:"error",cache:"no-store"});
+   if(probe.status!==403)throw Error();
+   return run("reauth");
+  }
   if(data.token)token=data.token;
+  if(data.session)save();
+  if(data.reload){
+   if(restore()!==token)throw Error();
+   el("status").textContent="Test de reprise · Rechargement automatique…";
+   location.reload();
+   return;
+  }
   options=data.options;
-  if(action==="start"){
+  if(data.journey){
+   if(!options&&!data.session)return end(data.journey);
+   const button=el(options?.user?"register":"read");
+   choices=null;
+   const previous=data.resumed?"Session reprise. ":data.decision==="approve"?"Correction validée. ":data.decision==="reject"?"Correction refusée. ":"";
+   el("status").textContent=data.corrections?previous+"Obsidian · Clé permanente · 60 secondes.":"Mobilité simulée · Confirmez sous 60 secondes.";
+   if(data.session){
+    el("logout").hidden=false;
+    el("status").textContent=previous+"Lecture sans nouvelle authentification · "+data.seconds+" s";
+    timer=setTimeout(()=>end("Session expirée."),data.seconds*1000);
+   }
+   button.textContent=data.journey;
+   button.hidden=false;
+  }else if(action==="start"){
    el("status").textContent="Une clé CortexMemory de démonstration sera enregistrée dans votre gestionnaire de mots de passe. Terminez sous 60 secondes.";
    el("register").hidden=false;
   }else if(action==="register"){
    el("status").textContent="Clé créée. Authentifiez-vous pour consulter la correction.";
    el("read").hidden=false;
-  }else if(action==="read"){
+  }else if(action==="read"||action==="resume"){
    if(document.hidden)throw Error();
    choices=data.choices;
-   el("title").textContent=data.title;
+   el("logout").hidden=!data.session;
+   el("title").textContent=data.title+(data.resumed?" · Session reprise":"");
    const instruction={reject:"Pour cet essai, choisissez Refuser.",approve:"Pour cet essai, choisissez Valider.",revoke:"Gardez cette proposition ouverte sans toucher aux boutons. Révocation automatique.",choice:"Confirmez votre décision avec la clé."}[data.goal];
    for(const name of ["approve","reject"])el(name).disabled=data.goal==="revoke";
    el("before").textContent=data.before;el("after").textContent=data.after;
@@ -92,7 +132,13 @@ async function run(action){
   }else end((data.decision==="approve"?"Correction validée.":"Correction refusée.")+" Accès révoqué. Vous pouvez supprimer la clé de test.");
  }catch{end("Test interrompu ou accès refusé. Relancez une nouvelle session sur le Mac.");}
 }
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&!el("review").hidden)end("Proposition masquée. Relancez le test.");});
-for(const id of ["register","read","approve","reject"])el(id).onclick=()=>run(id);
-if(token.length===43)run("start");else end("Scannez le QR sur le Mac.");
+function mask(){
+ clearUI();options=choices=null;token="";
+ el("status").textContent="Page masquée. Rechargez pour reprendre une session active.";
+}
+window.addEventListener("pagehide",mask);
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&!el("review").hidden)mask();});
+for(const id of ["register","read","approve","reject","logout"])el(id).onclick=()=>run(id);
+if(fresh)forget();else token=restore();
+if(token.length===43)run(fresh?"start":"resume");else end("Scannez le QR sur le Mac.");
 </script></html>

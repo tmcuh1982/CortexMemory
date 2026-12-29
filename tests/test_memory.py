@@ -201,3 +201,194 @@ def test_edit_rights_are_distinct(store, scope):
     with pytest.raises(Unavailable):
         store.forget(no_delete, item.id, 2, confirmed=True)
     store.forget(no_edit, item.id, 2, confirmed=True)
+
+
+def test_encrypted_history_and_restore(tmp_path):
+    from secrets import token_bytes
+
+    from cortexmemory.vault import Vault
+
+    key = token_bytes(32)
+    path = tmp_path / "active.db"
+    register = tmp_path / "register.db"
+    archive = tmp_path / "backup"
+    restored = tmp_path / "restored.db"
+    vault = Vault(key, register)
+    owner = grant(person="OWNER_MARKER_897", private_channel=True)
+    old = Fact(text="HISTORY_MARKER_781", source="SOURCE_MARKER_745")
+    new = Fact(text="CURRENT_MARKER_634", source="edited")
+    op = uuid4()
+    with Store(path, vault=vault) as db:
+        item = db.create(owner, old, op, scope="home", confirmed=True)
+        edit = db.correct(owner, item.id, 1, new, confirmed=True)
+        private = db.create(
+            owner,
+            Fact(text="PRIVATE_MARKER_733", source="test"),
+            uuid4(),
+            confirmed=True,
+        )
+        shared = add(db, owner)
+        assert db._db.execute("select count(*) from revisions").fetchone() == (0,)
+        assert db._db.execute("select count(*) from memories").fetchone() == (0,)
+        db.backup(archive)
+    with Store(path, vault=Vault(key, register)) as db:
+        assert db.history(owner, item.id) == [edit, item]
+        assert db.search(be) == [shared]
+        assert db.search(resident) == [shared, edit]
+        assert db._personal_memory(owner.person, private.id) == private
+        with pytest.raises(Unavailable):
+            db.history(be, item.id)
+        with pytest.raises(Unavailable):
+            db._personal_memory("bob", private.id)
+        db.forget(owner, item.id, 2, confirmed=True)
+    vault.restore(archive, restored)
+    with Store(restored, vault=vault) as db:
+        assert db.search(owner) == [shared, private]
+        with pytest.raises(Unavailable):
+            db.history(owner, item.id)
+        with pytest.raises(Unavailable):
+            db.create(owner, old, op, scope="home", confirmed=True)
+    for file in tmp_path.iterdir():
+        raw = file.read_bytes()
+        for marker in (
+            old.text,
+            old.source,
+            new.text,
+            private.fact.text,
+            owner.person,
+            owner.device,
+            str(op),
+            str(item.id),
+        ):
+            assert marker.encode() not in raw
+
+
+def test_reject_memory_swaps(tmp_path):
+    from secrets import token_bytes
+
+    from cortexmemory.vault import Vault
+
+    key = token_bytes(32)
+    vault = Vault(key, tmp_path / "journal")
+    path = tmp_path / "active"
+
+    def snapshot(db):
+        return db._db.execute("SELECT revision,payload FROM memory_state").fetchone()
+
+    with Store(
+        tmp_path / "other", vault=Vault(key, tmp_path / "other-journal")
+    ) as other_db:
+        foreign = snapshot(other_db)
+    with Store(path, vault=vault) as db:
+        item = add(db)
+        prior = snapshot(db)
+        db.correct(pl, item.id, 1, other, confirmed=True)
+        revision, payload = snapshot(db)
+        for values in (
+            foreign,
+            prior,
+            (revision, payload[:-1] + bytes([payload[-1] ^ 1])),
+            (revision, b"{}"),
+        ):
+            with db._db:
+                db._db.execute("UPDATE memory_state SET revision=?,payload=?", values)
+            with pytest.raises(Unavailable):
+                db.search(pl)
+            with pytest.raises(Unavailable):
+                db.backup(tmp_path / "bad")
+    with pytest.raises(Unavailable):
+        Store(path, vault=vault)
+    assert not (tmp_path / "bad").exists()
+
+
+def test_explicit_migration(tmp_path):
+    from secrets import token_bytes
+
+    from cortexmemory.vault import Vault
+
+    key = token_bytes(32)
+    vault = Vault(key, tmp_path / "journal")
+    source = tmp_path / "old"
+    target = tmp_path / "new"
+    op = uuid4()
+    with Store(tmp_path / "sim") as sim:
+        item = add(sim, op=op)
+        edit = sim.correct(pl, item.id, 1, other, confirmed=True)
+    with Store(source, vault=vault) as db, db._db as sql:
+        state = vault.check(sql)
+        state.memory_revision = None
+        vault._save(sql, state, vault.read_mail(sql))
+        sql.execute("DROP TABLE memory_state")
+        sql.execute(
+            "INSERT INTO memories VALUES(?,?,?,?,?,2)",
+            (str(item.id), item.owner, str(op), item.site, item.scope),
+        )
+        for m in (item, edit):
+            sql.execute(
+                "INSERT INTO revisions VALUES(?,?,?)",
+                (str(m.id), m.version, m.model_dump_json()),
+            )
+    prior = source.read_bytes()
+    assert fact.text.encode() in prior
+    with pytest.raises(Unavailable):
+        Store(source, vault=vault)
+    vault.migrate_memories(source, target)
+    assert source.read_bytes() == prior
+    with pytest.raises(Unavailable):
+        vault.migrate_memories(source, target)
+    archive = tmp_path / "legacy.cmbackup"
+    archive.write_bytes(vault._seal(b"CM1/backup", prior))
+    with Store(target, vault=vault) as db:
+        assert db.history(be, item.id) == [edit, item]
+        assert add(db, op=op) == edit
+        db.forget(pl, item.id, 2, confirmed=True)
+    vault.restore(archive, tmp_path / "filtered")
+    with Store(tmp_path / "filtered", vault=vault) as db:
+        assert db.search(pl) == []
+    for file in (target, tmp_path / "filtered"):
+        assert fact.text.encode() not in file.read_bytes()
+        assert other.text.encode() not in file.read_bytes()
+
+
+def test_simulation_has_no_plaintext_fallback(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from cortexmemory import memory_storage
+
+    path = tmp_path / "simulation.db"
+    with Store(path) as db:
+        item = add(db)
+    original = path.read_bytes()
+    assert fact.text.encode() not in original and str(item.id).encode() not in original
+    with monkeypatch.context() as context:
+        context.setattr(
+            memory_storage, "_simulator", AESGCM(AESGCM.generate_key(bit_length=256))
+        )
+        with pytest.raises(Unavailable):
+            Store(path)
+    assert path.read_bytes() == original
+    with Store(path) as db:
+        assert db.current(be, item.id) == item
+
+
+def test_reject_mixed_storage(tmp_path):
+    from secrets import token_bytes
+
+    from cortexmemory.vault import Vault
+
+    vault = Vault(token_bytes(32), tmp_path / "journal")
+    path = tmp_path / "mixed"
+    with Store(path, vault=vault) as db:
+        item = add(db)
+        with db._db:
+            db._db.execute(
+                "INSERT INTO revisions VALUES(?,?,?)",
+                (str(item.id), 1, item.model_dump_json()),
+            )
+        with pytest.raises(Unavailable):
+            db.search(pl)
+        with pytest.raises(Unavailable):
+            db.backup(tmp_path / "archive")
+    with pytest.raises(Unavailable):
+        Store(path, vault=vault)
+    assert not (tmp_path / "archive").exists()

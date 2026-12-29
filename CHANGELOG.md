@@ -2,6 +2,20 @@
 
 ## 0.1.0.dev0
 
+- Chiffrement AES-256-GCM des souvenirs, historiques et index dans la base active. Migration hors ligne vers un fichier distinct, reprise des archives antérieures avec filtrage des oublis et contrôle de la révision par le registre Vault. Sans Vault, les fichiers de simulation ne sont réutilisables que dans le même processus au même chemin.
+
+- Qualification iPhone des expirations par inactivité et durée totale. Refus de la reprise, purge et nouvelle signature WebAuthn après chaque expiration. Mode temporaire réservé aux corrections fictives.
+
+- Option de qualification Safari `--test-reload` pour rejouer automatiquement deux rechargements sans déclencher de décision.
+
+- Délais de session et d’inactivité configurables pour les corrections iPhone. Reprise dans le même onglet avec rotation du jeton et des défis de décision, contrôle des droits et conservation des échéances.
+
+- Session iPhone pour les lectures Obsidian avec cookie opaque et jeton de page distinct. Nouvelle signature WebAuthn pour chaque décision. Déconnexion, expiration et contrôle de l’inscription à chaque requête de session.
+
+- Corrections Obsidian avec la clé WebAuthn permanente. Six propositions fictives, signatures distinctes pour lire, valider ou refuser, comparaison SQLite et Markdown, vérification de la séparation et purge des projections. Le parcours ne révoque pas la clé.
+
+- Inscription WebAuthn durable sur Mac pour un profil fictif. Reprise avec le même pair privé, séparation PL et BE, étape sans robot en Allemagne et révocation suivie d’une tentative signée. Tests hors ligne avec signatures synthétiques et restauration du compteur.
+
 - Téléphone simulé web local pour les corrections Obsidian. Lanceurs Finder Belgium, Poland et Shared, accès initial à usage unique, comparaison des textes, validation ou refus, retrait à la révocation. Tests directs WSGI sans réseau. Limité aux démonstrations sur le Mac.
 
 - Corrections Obsidian — remplacement de `Projection.approve` par la revue avant/après, la confirmation et le rejet sur téléphone simulé appairé. Demande à usage unique limitée à 60 secondes. Recette de révocation avec Belgium, Poland et Shared ouverts simultanément.

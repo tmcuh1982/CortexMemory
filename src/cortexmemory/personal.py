@@ -1,4 +1,4 @@
-"""Private preferences and simulated handset registrations. No session material."""
+"""Private preferences and handset registrations. No session material."""
 
 from uuid import UUID
 
@@ -22,6 +22,16 @@ class Registration(_Model):
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
 
 
+class Passkey(_Model):
+    person: Identifier
+    origin: str
+    peer_hash: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+    credential_id: str = Field(min_length=2, repr=False)
+    public_key: str = Field(min_length=2, repr=False)
+    handle: str = Field(min_length=64, max_length=64, repr=False)
+    counter: int = Field(ge=0, le=4294967295, strict=True)
+
+
 class SavedProfile(_Model):
     revision: UUID
     value: PersonalProfile = Field(repr=False)
@@ -29,7 +39,7 @@ class SavedProfile(_Model):
 
 class Directory(_Model):
     profiles: dict[str, SavedProfile] = Field(default_factory=dict, repr=False)
-    phones: dict[UUID, Registration] = Field(default_factory=dict, repr=False)
+    phones: dict[UUID, Registration | Passkey] = Field(default_factory=dict, repr=False)
 
     def filter_restored(self, retired: set[UUID]) -> None:
         for person, profile in tuple(self.profiles.items()):
